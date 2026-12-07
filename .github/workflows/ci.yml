@@ -192,15 +192,20 @@ jobs:
             await check('Base64 execution context', base64, 'NONE', removed);
             await check('Benign Base64 discussion', 'FromBase64String("dGVzdA==") decodes text.', 'NONE', []);
 
-            await check('Defensive inline warning', 'Do not run this: ' + sample, 'NONE', []);
-            await check('Defensive fenced quote', 'Do not run this command:\n```powershell\n' + sample + '\n```', 'NONE', []);
-            await check('Defensive report', 'They have all said to run this:\n' + sample, 'NONE', []);
-            await check('Separate suspicious instruction', 'Do not run this: ' + sample + '\n\nUnrelated text.\nRun this: ' + sample, 'NONE', removed);
+            // Warning text and quotes must not exempt untrusted authors.
+            for (const association of ['NONE', 'CONTRIBUTOR']) {
+              await check('Defensive inline warning / ' + association, 'Do not run this: ' + sample, association, removed);
+              await check('Defensive fenced quote / ' + association, 'Do not run this command:\n```powershell\n' + sample + '\n```', association, removed);
+              await check('Defensive report / ' + association, 'They have all said to run this:\n' + sample, association, removed);
+              await check('Defensive hidden preamble / ' + association, '<!-- do not run this -->\n' + sample, association, removed);
+              await check('Separate suspicious instruction / ' + association, 'Do not run this: ' + sample + '\n\nUnrelated text.\nRun this: ' + sample, association, removed);
+            }
 
             await check('Review comment removal', sample, 'NONE', ['deleteReviewComment', 'createComment'], 'pull_request_review_comment');
             await check('Issue moderation', sample, 'NONE', ['addLabels', 'update', 'lock'], 'issues');
 
             for (const association of ['OWNER', 'MEMBER', 'COLLABORATOR']) {
+              await check('Trusted defensive quote / ' + association, 'Do not run this: ' + sample, association, []);
               for (const eventName of ['issue_comment', 'pull_request_review_comment', 'issues']) {
                 await check('Trusted ' + association + ' / ' + eventName, sample, association, [], eventName);
               }
