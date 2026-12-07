@@ -83,49 +83,109 @@ function repoPath() {
   if (parts.length !== 2 || parts.some(p=>! /^[\w.-]+$/.test(p))) throw new Error('Invalid repository');
   return '/repos/' + parts.map(encodeURIComponent).join('/');
 }
-async function publicAlert(base,item,level,actionStatus) {
+async function publicAlert(base, item, actionStatus) {
   const marker = `<!-- security-scanner:v2:${item.key} -->`;
-  const link = item.kind === 'comment' && actionStatus !== 'deleted' ? ` ([comment](#issuecomment-${item.id}))` : '';
-  const headline = level === 'WARNING' ? 'Security warning' : level === 'CERTAIN' ? 'Critical security alert' : 'High-confidence security alert';
-  const body = `${marker}\n**⚠️ ${headline} — ${level}**\n\nPotentially unsafe instructions detected${link}. Do not run the commands until a maintainer has reviewed them.\n\nModeration: ${actionStatus}. Automated detection; false positives are possible.`;
+  const link = `[Comment](#issuecomment-${item.id})`;
+  const status = actionStatus === 'hidden as spam'
+    ? `${link} hidden as spam.`
+    : actionStatus === 'hide failed'
+      ? `${link} could not be hidden.`
+      : `${link} flagged for review.`;
+
+  const body = `${marker}\n**ClickFix attack pattern detected.** ${status} Do not run the commands mentioned.`;
   const path = `${base}/issues/${item.number}/comments`;
-  for (let page=1; page<=100; page++) {
+
+  for (let page = 1; page <= 100; page++) {
     const comments = await request(`${path}?per_page=100&page=${page}`);
-    const old = comments.find(c=>c.user?.login==='github-actions[bot]' && c.user?.type==='Bot' && c.body?.startsWith(marker+'\n'));
+    const old = comments.find(c =>
+      c.user?.login === 'github-actions[bot]' &&
+      c.user?.type === 'Bot' &&
+      c.body?.startsWith(marker + '\n')
+    );
+
     if (old) {
-      if (old.body !== body) await request(`${base}/issues/comments/${old.id}`,'PATCH',{body});
+      if (old.body !== body) {
+        await request(`${base}/issues/comments/${old.id}`, 'PATCH', {body});
+      }
       return;
     }
-    if (comments.length < 100) { await request(path,'POST',{body}); return; }
+
+    if (comments.length < 100) {
+      await request(path, 'POST', {body});
+      return;
+    }
   }
+
   throw new Error('Alert pagination limit reached');
 }
-async function moderate(item,result) {
-  if (!TOKEN || !Number.isSafeInteger(item.number)) return 'report only';
-  const base = repoPath();
-  let actionStatus = 'no automatic moderation';
-  let failure;
-  if (item.kind === 'comment') {
-    if (!Number.isSafeInteger(item.id)) throw new Error('Invalid comment ID');
-    const path = `${base}/issues/comments/${item.id}`;
-    // Re-read to avoid acting on a comment that has already been edited/deleted.
-    const current = await request(path,'GET',undefined,true);
-    if (!current || current.body !== item.text || current.node_id !== item.node) return 'skipped: comment changed or unavailable';
-    if (current.user?.type === 'Bot') return 'skipped: bot comment';
-    const action = plannedAction(result.level,item.kind);
-    try {
-      if (action === 'delete') {
-        await request(path,'DELETE'); actionStatus = 'deleted';
-      } else if (action === 'hide') {
-        const data = await request('/graphql','POST',{query:'mutation($id:ID!){minimizeComment(input:{subjectId:$id,classifier:SPAM}){minimizedComment{isMinimized}}}',variables:{id:current.node_id}});
-        if (data.data?.minimizeComment?.minimizedComment?.isMinimized !== true) throw new Error('Comment was not minimized');
-        actionStatus = 'hidden as spam';
-      }
-    } catch (err) { failure=err; actionStatus='automatic moderation failed; manual review needed'; }
+
+async function moderate(item, result) {
+  if (!TOKEN || !Number.isSafeInteger(item.number) || item.kind !== 'comment') {
+    return 'report only';
   }
-  await publicAlert(base,item,result.level,actionStatus);
-  if (failure) throw failure;
-  return actionStatus;
+
+  if (result.level === 'NONE') return 'none';
+  if (!Number.isSafeInteger(item.id)) throw new Error('Invalid comment ID');
+
+  const base = repoPath();
+  const path = `${base}/issues/comments/${item.id}`;
+  const current = await request(path, 'GET', undefined, true);
+
+  if (!current || current.body !== item.text || current.node_id !== item.node) {
+    return 'skipped: comment changed or unavailable';
+  }
+
+  if (current.user?.type === 'Bot') return 'skipped: bot comment';
+
+  const action = plannedAction(result.level, item.kind);
+
+  if (action === 'delete') {
+    await request(path, 'DELETE');
+    return 'deleted';
+  }
+
+  const failures = [];
+  let reactionStatus = 'eyes reaction added';
+  let actionStatus = 'no automatic moderation';
+
+  try {
+    await request(`${path}/reactions`, 'POST', {content: 'eyes'});
+  } catch (err) {
+    failures.push(err.message);
+    reactionStatus = 'reaction failed';
+  }
+
+  if (action === 'hide') {
+    try {
+      const data = await request('/graphql', 'POST', {
+        query: 'mutation($id:ID!){minimizeComment(input:{subjectId:$id,classifier:SPAM}){minimizedComment{isMinimized}}}',
+        variables: {id: current.node_id}
+      });
+
+      if (data.data?.minimizeComment?.minimizedComment?.isMinimized !== true) {
+        throw new Error('Comment was not minimized');
+      }
+
+      actionStatus = 'hidden as spam';
+    } catch (err) {
+      failures.push(err.message);
+      actionStatus = 'hide failed';
+    }
+  }
+
+  if (result.level === 'HIGH CONFIDENCE' || result.level === 'CERTAIN') {
+    try {
+      await publicAlert(base, item, actionStatus);
+    } catch (err) {
+      failures.push(err.message);
+    }
+  }
+
+  if (failures.length) {
+    throw new Error(`${reactionStatus}; ${actionStatus}; ${failures.join('; ')}`);
+  }
+
+  return `${reactionStatus}; ${actionStatus}`;
 }
 async function main() {
   if (EVENT === 'workflow_dispatch' || process.argv.includes('--self-test')) return selfTest();
