@@ -1,21 +1,15 @@
-
 name: Security Scanner
 
 on:
   workflow_dispatch:
-
   issues:
     types: [opened, edited]
-
   issue_comment:
     types: [created, edited]
-
-  pull_request:
+  pull_request_target:
     types: [opened, edited, reopened]
-
   pull_request_review:
     types: [submitted, edited]
-
   pull_request_review_comment:
     types: [created, edited]
 
@@ -24,10 +18,13 @@ permissions:
 
 jobs:
   scan:
-    name: Scan suspicious content
+    if: github.event_name != 'pull_request_review' && github.event_name != 'pull_request_review_comment'
     runs-on: ubuntu-latest
     timeout-minutes: 3
-
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
     steps:
       - name: Checkout trusted scanner code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -35,6 +32,23 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
           fetch-depth: 1
-
       - name: Run security scanner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTO_HIDE: 'true'
+          AUTO_DELETE: 'false'
+        run: node .github/scripts/security-scanner.js
+
+  scan-reviews:
+    if: github.event_name == 'pull_request_review' || github.event_name == 'pull_request_review_comment'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Checkout trusted scanner code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Report review findings without write access
         run: node .github/scripts/security-scanner.js
