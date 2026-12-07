@@ -20,22 +20,53 @@ function digest(text) {
 }
 function classify(value, confirmed = CONFIRMED_HASHES) {
   const text = normalize(value).slice(0, 100_000);
-  const download = /\b(?:irm|iwr|invoke[\s-]*restmethod|invoke[\s-]*webrequest)\b/i.test(text);
-  const execute = /\b(?:iex|invoke[\s-]*expression)\b/i.test(text);
-  const paste = /\b(?:open\s+(?:windows\s+)?powershell|win\s*\+\s*x|copy\s+and\s+paste|paste\s+(?:this|the following|the command)|run\s+(?:this|the following)|execute\s+(?:this|the following))\b/i.test(text);
-  const obfuscation = /\{\s*\d+\s*\}[\s\S]{0,100}-\s*f\b|-\s*f\b[\s\S]{0,100}\{\s*\d+\s*\}/i.test(text)
-    || /(?:^|\s)-enc(?:odedcommand)?\b|frombase64string/i.test(text);
-  const defensive = /\b(?:do\s+not|don't|dont|never|avoid)\s+(?:paste|run|execute|copy)\b/i.test(text);
+
+  const downloader = String.raw`(?:irm|iwr|invoke-restmethod|invoke-webrequest|curl(?:\.exe)?|wget(?:\.exe)?)`;
+  const executor = String.raw`(?:iex|invoke-expression)`;
+
+  const download = new RegExp(String.raw`\b${downloader}\b`, 'i').test(text);
+  const execute = new RegExp(String.raw`\b${executor}\b`, 'i').test(text);
+
+  const directExecution = new RegExp(
+    String.raw`\b${executor}\b\s*\(\s*${downloader}\b|\b${downloader}\b[^;|\r\n]{0,300}\|\s*${executor}\b`, 'i'
+  ).test(text);
+
+  const paste = /\b(?:open\s+(?:a\s+|the\s+)?(?:windows\s+)?(?:powershell|terminal|command prompt)|(?:win|windows)\s*\+\s*[rx]\b|copy\s+and\s+paste|(?:paste|run|execute)\s+(?:this|it|the following|the command|the script|the code))\b/i.test(text);
+
+  const obfuscation = /\{\s*\d+\s*\}[\s\S]{0,100}-\s*f\b|(?:^|\s)-(?:enc|encodedcommand)\b|frombase64string/i.test(text);
+
+  const defensive = /\b(?:do\s+not|don['’]?t|never|avoid)\s+(?:paste|run|execute|copy)\b/i.test(text);
+
   const signals = [];
+
   if (download) signals.push('download command');
   if (execute) signals.push('execution command');
+  if (directExecution) signals.push('direct download-to-execution pattern');
   if (paste) signals.push('instruction to paste/run');
   if (obfuscation) signals.push('obfuscation marker');
   if (defensive) signals.push('explicit warning not to execute');
-  if (confirmed.has(digest(value))) return {level: 'CERTAIN', signals: [...signals, 'verified exact text fingerprint']};
-  if (download && execute && paste && !defensive) return {level: 'HIGH CONFIDENCE', signals};
-  if ((download && execute) || (download && paste) || (execute && paste && obfuscation) || (obfuscation && (download || execute))) return {level: 'WARNING', signals};
+
+  if (confirmed.has(digest(value))) {
+    return {
+      level: 'CERTAIN',
+      signals: [...signals, 'verified exact text fingerprint']
+    };
+  }
+
+  if (directExecution && paste && !defensive) {
+    return {level: 'HIGH CONFIDENCE', signals};
+  }
+
+  if (
+    directExecution ||
+    (download && execute) ||
+    (obfuscation && (download || execute || paste))
+  ) {
+    return {level: 'WARNING', signals};
+  }
+
   return {level: 'NONE', signals: []};
+}
 }
 function candidates(p) {
   switch (EVENT) {
