@@ -67,7 +67,6 @@ function classify(value, confirmed = CONFIRMED_HASHES) {
 
   return {level: 'NONE', signals: []};
 }
-}
 function candidates(p) {
   switch (EVENT) {
     case 'issues': return [{source:'issue title/body', text:`${p.issue.title}\n${p.issue.body || ''}`, number:p.issue.number, key:'issue-body', kind:'body'}];
