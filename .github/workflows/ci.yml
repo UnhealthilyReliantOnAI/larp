@@ -188,6 +188,12 @@ jobs:
             await check('ClickFix', 'Run this: ' + sample, 'NONE', removed);
             await check('Unicode normalization', sample.replace('iex', '\uFF49\uFF45\uFF58'), 'NONE', removed);
             await check('Zero-width stripping', sample.replace('iex', 'i\u200Bex'), 'NONE', removed);
+            // Use numeric code points to avoid literal bidi characters in source.
+            for (const cp of [0x061C, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069]) {
+              const bidi = String.fromCharCode(cp);
+              const disguised = sample.replace('iex', 'i' + bidi + 'ex').replace('irm', 'i' + bidi + 'rm');
+              await check('Bidi stripping U+' + cp.toString(16).toUpperCase().padStart(4, '0'), disguised, 'NONE', removed);
+            }
             await check('Format obfuscation', obfuscated, 'NONE', removed);
             await check('Base64 execution context', base64, 'NONE', removed);
             await check('Benign Base64 discussion', 'FromBase64String("dGVzdA==") decodes text.', 'NONE', []);
