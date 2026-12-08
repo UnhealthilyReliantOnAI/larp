@@ -52,6 +52,7 @@ unsafe extern "C" {
         desc: *const D3D12_RESOURCE_DESC,
         state: i32,
         grow: i32,
+        required: i32,
         texture: *mut *mut c_void,
         bytes: *mut u64,
         how: *mut u32,
@@ -108,16 +109,17 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
 }
 
 /// A host texture of `desc` (the host's layout) in `state`, placed in a
-/// piece of a heap of the allocator's (module comment: whether one may be
-/// made for it). `None`, said once, if the allocator or the host refuses
-/// it.
+/// piece of an allocator heap. Speculative requests use existing heap space
+/// once the card reaches its target. A refused required request is logged once.
 #[track_caller]
 pub(crate) fn texture(
     host: &crate::host::Host,
     desc: *const D3D12_RESOURCE_DESC,
     state: D3D12_RESOURCE_STATES,
+    speculative: bool,
 ) -> Option<ID3D12Resource> {
-    let allocator = allocator(host)?;
+    // Only the required path initializes the allocator and caches its result.
+    let allocator = if speculative { ALLOCATOR.get()?.as_ref()? } else { allocator(host)? };
     let mut texture = std::ptr::null_mut();
     let (mut bytes, mut how, mut saved) = (0u64, 0u32, 0u64);
     let grow = crate::cardmem::may_grow(BLOCK);
@@ -130,6 +132,7 @@ pub(crate) fn texture(
             desc,
             state.0,
             grow.into(),
+            (!speculative).into(),
             &mut texture,
             &mut bytes,
             &mut how,
@@ -137,6 +140,9 @@ pub(crate) fn texture(
         )
     };
     if made.is_err() || texture.is_null() {
+        if speculative {
+            return None;
+        }
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| {
             tracing::error!(

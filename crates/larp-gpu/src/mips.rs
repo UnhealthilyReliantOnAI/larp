@@ -228,7 +228,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -1131,7 +1131,7 @@ pub fn landed(into: Destination, ok: bool) {
 }
 
 /// Has `hosted`'s host texture made ahead of the drain that records its
-/// upload or copy (`Host::mips_send`), which would otherwise make it on the submit
+/// upload or copy (`Host::mips_send`). Otherwise it is made on the submit
 /// thread in the middle of recording its list: tens of microseconds each,
 /// thousands at once while the city streams in. Made on one thread of its
 /// own ([`Ahead`]), not here: the threads that detile reads are the
@@ -1145,12 +1145,12 @@ pub fn landed(into: Destination, ok: bool) {
 /// it is made (or waited for) there, as before. A making early that the
 /// host has no memory for is not kept: the drain tries again.
 fn made_ahead(hosted: &Arc<Hosted>) {
-    if hosted.made().is_some() || hosted.unmade() || !hosted.give_early() {
+    if hosted.texture_attempted() || !hosted.give_early() {
         return;
     }
-    static MAKER: OnceLock<Option<Ahead<Arc<Hosted>>>> = OnceLock::new();
+    static MAKER: OnceLock<Option<Ahead<Weak<Hosted>>>> = OnceLock::new();
     let maker = MAKER.get_or_init(|| Ahead::start("larp-mips-textures", EARLY_MOST as usize, make_early));
-    let given = maker.as_ref().map_or(Given::Stopped, |maker| maker.give(hosted.clone()));
+    let given = maker.as_ref().map_or(Given::Stopped, |maker| maker.give(Arc::downgrade(hosted)));
     if given != Given::Queued {
         add(if given == Given::Full { EARLY_FULL } else { EARLY_NO_THREAD }, 1);
         hosted.not_given_early();
@@ -1158,12 +1158,15 @@ fn made_ahead(hosted: &Arc<Hosted>) {
 }
 
 /// Makes the texture of one given to [`made_ahead`], on its thread.
-fn make_early(hosted: Arc<Hosted>) {
+fn make_early(hosted: Weak<Hosted>) {
     use crate::texevents::MadeEarly;
-    // (Given once, the queue held one reference: one no change or op holds
-    // any more needs none.)
-    if Arc::strong_count(&hosted) <= 1 {
+    // The queue does not keep a texture alive after its last user leaves.
+    let Some(hosted) = hosted.upgrade() else {
         add(EARLY_UNHELD, 1);
+        return;
+    };
+    if hosted.texture_attempted() {
+        add(EARLY_ALREADY, 1);
         hosted.early_dealt_with();
         return;
     }

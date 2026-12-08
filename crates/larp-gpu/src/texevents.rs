@@ -840,7 +840,7 @@ impl Hosted {
                 if let Some(made) = early {
                     return Some(made);
                 }
-                let made = self.make_texture(by);
+                let made = self.make_texture(by, false);
                 if made.is_none() {
                     NOT_MADE.fetch_add(1, Relaxed);
                 }
@@ -855,10 +855,10 @@ impl Hosted {
     /// [`Hosted::texture`], a making that fails is not kept: the drain
     /// asks again, as it would have with none made early.
     pub(crate) fn make_early(&self) -> MadeEarly {
-        if self.made.get().is_some() {
+        if self.texture_attempted() {
             return MadeEarly::Already;
         }
-        let make = || self.make_texture(Maker::Thread);
+        let make = || self.make_texture(Maker::Thread, true);
         let made = make_early_counted(&self.early, &self.early_state, &UNDRAINED, make, |(_, bytes)| *bytes);
         if made == MadeEarly::Made {
             // Into `made`, unless a drain has taken it there already.
@@ -902,10 +902,10 @@ impl Hosted {
 
     /// Makes the texture (`by`: who asks), for [`Hosted::texture`] and
     /// [`Hosted::make_early`]. `None`: the host had no memory for it.
-    fn make_texture(&self, by: Maker) -> Option<(ID3D12Resource, u64)> {
+    fn make_texture(&self, by: Maker, speculative: bool) -> Option<(ID3D12Resource, u64)> {
         let _zone = larp_tracy::zone!("texture events: a host texture for the placement");
         let host = crate::host::host()?;
-        let texture = crate::resource::placed_host_texture(&self.title)?;
+        let texture = crate::resource::placed_host_texture(&self.title, speculative)?;
         // SAFETY: plain queries on a live resource and device.
         let (made, bytes) = unsafe {
             let made = texture.GetDesc();
@@ -937,6 +937,11 @@ impl Hosted {
     /// The texture if it was made.
     pub(crate) fn made(&self) -> Option<&ID3D12Resource> {
         self.made.get()?.as_ref().map(|(texture, _)| texture)
+    }
+
+    /// The authoritative result is already available, including a refusal.
+    pub(crate) fn texture_attempted(&self) -> bool {
+        self.made.get().is_some()
     }
 
     /// Its bytes on the card, if it was made.
