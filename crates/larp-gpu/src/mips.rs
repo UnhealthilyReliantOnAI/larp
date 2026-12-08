@@ -1131,7 +1131,7 @@ pub fn landed(into: Destination, ok: bool) {
 }
 
 /// Has `hosted`'s host texture made ahead of the drain that records its
-/// upload (`Host::mips_send`), which would otherwise make it on the submit
+/// upload or copy (`Host::mips_send`), which would otherwise make it on the submit
 /// thread in the middle of recording its list: tens of microseconds each,
 /// thousands at once while the city streams in. Made on one thread of its
 /// own ([`Ahead`]), not here: the threads that detile reads are the
@@ -1613,6 +1613,11 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     if !kept.is_empty() {
         match &r.shown {
             Some((_, old_shape, old)) => {
+                if c.new.0 == c.new.1 {
+                    // This drop has no upload to give the texture to the maker.
+                    // Start it while we work out the copies, before publishing them.
+                    made_ahead(&hosted);
+                }
                 whole &= r.shown_whole;
                 let mut subresources = Vec::new();
                 let mut lacking = 0;
